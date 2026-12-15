@@ -33,7 +33,7 @@
         <button type="button" @click="toggleOrder">{{ sortAsc ? '↑' : '↓' }}</button>
       </span>
     </div>
-    <div class="blm-hint">共 {{ cards.length }} 个视频</div>
+    <div class="blm-hint">显示 {{ displayCards.length }} / {{ cards.length }} 个视频</div>
     <div class="blm-grid">
       <div
         v-for="(card, index) in displayCards"
@@ -81,7 +81,14 @@
 
 <script lang="ts">
 import { Toast } from '@/core/toast'
-import { BarConfig, deleteConfig, importAllConfigs, loadAllConfigs, setVideoMeta } from './config'
+import {
+  BarConfig,
+  deleteConfigs,
+  importAllConfigs,
+  loadAllConfigs,
+  setVideoMeta,
+  validateImport,
+} from './config'
 import { fetchVideoMeta } from './video-fetch'
 
 /** 把 ISO 导出时间格式化为「xxxx年xx月xx日00:00:00」。 */
@@ -102,12 +109,14 @@ interface Card {
   cover: string
   bvid: string
   aid: string
+  page?: number
   createdAt: number
   openedAt: number
 }
 
 export default Vue.extend({
   name: 'BarLineManager',
+  props: { onConfigsChanged: { type: Function, required: true } },
   data() {
     return {
       cards: [] as Card[],
@@ -137,7 +146,9 @@ export default Vue.extend({
       return new Set(this.selected)
     },
     allSelected(): boolean {
-      return this.cards.length > 0 && this.cards.every(c => this.selected.includes(c.key))
+      return (
+        this.displayCards.length > 0 && this.displayCards.every(c => this.selectedSet.has(c.key))
+      )
     },
   },
   mounted() {
@@ -157,6 +168,7 @@ export default Vue.extend({
     },
     onQueryInput(e: Event) {
       this.query = (e.target as HTMLInputElement).value
+      this.selected = []
     },
     setSort(key: 'createdAt' | 'openedAt') {
       if (this.sortKey === key) {
@@ -180,37 +192,52 @@ export default Vue.extend({
       if (this.allSelected) {
         this.selected = []
       } else {
-        this.selected = this.cards.map(c => c.key)
+        this.selected = this.displayCards.map(c => c.key)
       }
     },
     removeSelected() {
-      const keys = [...this.selected]
+      const keys = this.displayCards.filter(c => this.selectedSet.has(c.key)).map(c => c.key)
       if (!keys.length) {
         return
       }
       if (!window.confirm(`确定删除选中的 ${keys.length} 个视频的小节线配置吗？`)) {
         return
       }
-      keys.forEach(key => deleteConfig(key))
+      try {
+        deleteConfigs(keys)
+      } catch {
+        Toast.error('删除失败，原配置仍保留', '音乐小节线', 4000)
+        return
+      }
+      this.onConfigsChanged(keys)
       this.selected = []
       this.loadCards()
     },
     cardHref(card: Card): string | undefined {
-      if (card.bvid) {
-        return `https://www.bilibili.com/video/${card.bvid}`
+      const id = card.bvid || (card.aid && `av${card.aid}`)
+      if (!id) {
+        return undefined
       }
-      if (card.aid) {
-        return `https://www.bilibili.com/video/av${card.aid}`
-      }
-      return undefined
+      return `https://www.bilibili.com/video/${id}${card.page ? `?p=${card.page}` : ''}`
     },
     onCoverError(card: Card) {
       card.cover = ''
       this.cards = [...this.cards]
     },
+    readConfigs() {
+      try {
+        return loadAllConfigs()
+      } catch {
+        Toast.error('无法读取配置，已停止操作', '音乐小节线', 4000)
+        return null
+      }
+    },
     async loadCards() {
       const version = ++this.loadVersion
-      const all = loadAllConfigs()
+      const all = this.readConfigs()
+      if (!all) {
+        return
+      }
       const keys = Object.keys(all)
       this.cards = keys
         .map(key => {
@@ -220,6 +247,7 @@ export default Vue.extend({
             title: cfg.videoTitle ?? '',
             cover: cfg.videoCover ?? '',
             bvid: cfg.bvid ?? '',
+            page: cfg.page,
             aid: cfg.aid === key ? '' : cfg.aid ?? '',
             createdAt: cfg.createdAt ?? 0,
             openedAt: cfg.openedAt ?? 0,
@@ -242,11 +270,14 @@ export default Vue.extend({
         return
       }
       try {
-        const meta = await fetchVideoMeta(cfg.aid === key ? undefined : cfg.aid, cfg.bvid)
+        const meta = await fetchVideoMeta(key, cfg.aid === key ? undefined : cfg.aid, cfg.bvid)
         if (meta && version === this.loadVersion) {
           setVideoMeta(key, meta)
           const card = this.cards.find(c => c.key === key)
           if (card) {
+            if (meta.page) {
+              card.page = meta.page
+            }
             if (meta.videoTitle) {
               card.title = meta.videoTitle
             }
@@ -267,7 +298,10 @@ export default Vue.extend({
       }
     },
     doExport() {
-      const data = loadAllConfigs()
+      const data = this.readConfigs()
+      if (!data) {
+        return
+      }
       const exportedData = { ...data, exportedAt: new Date().toISOString() }
       const blob = new Blob([JSON.stringify(exportedData, null, 2)], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
@@ -292,46 +326,63 @@ export default Vue.extend({
         if (!file) {
           return
         }
-        file.text().then(text => {
-          let data: Record<string, unknown>
-          try {
-            data = JSON.parse(text)
-          } catch {
-            const t = Toast.info('导入失败：文件不是有效 JSON', '导入全部小节线')
-            setTimeout(() => t.dismiss?.(), 2000)
-            return
-          }
-          if (!data || typeof data !== 'object' || Array.isArray(data)) {
-            const t = Toast.info('导入失败：内容无效', '导入全部小节线')
-            setTimeout(() => t.dismiss?.(), 2000)
-            return
-          }
-          const meta = data.exportedAt
-          const configs: Record<string, unknown> = { ...data }
-          if (meta !== undefined) {
-            delete configs.exportedAt
-          }
-          if (typeof meta !== 'string') {
-            const t = Toast.info('导入失败：缺少导出时间', '导入全部小节线')
-            setTimeout(() => t.dismiss?.(), 2500)
-            return
-          }
-          const currentCount = Object.keys(loadAllConfigs()).length
-          const importCount = Object.keys(configs).length
-          const when = formatExportTime(meta)
-          if (
-            !window.confirm(
-              `即将导入来自${when}的${importCount}项配置，完全覆盖当前的${currentCount}项配置`,
-            )
-          ) {
-            return
-          }
-          const toast = Toast.info('正在导入...', '导入全部小节线')
-          importAllConfigs(configs)
-          toast.message = `导入完成，共 ${importCount} 项，刷新后生效`
-          setTimeout(() => toast.dismiss?.(), 2500)
-          this.loadCards()
-        })
+        file
+          .text()
+          .then(text => {
+            let data: Record<string, unknown>
+            try {
+              data = JSON.parse(text)
+            } catch {
+              const t = Toast.info('导入失败：文件不是有效 JSON', '导入全部小节线')
+              window.setTimeout(() => t.dismiss?.(), 2000)
+              return
+            }
+            if (!data || typeof data !== 'object' || Array.isArray(data)) {
+              const t = Toast.info('导入失败：内容无效', '导入全部小节线')
+              window.setTimeout(() => t.dismiss?.(), 2000)
+              return
+            }
+            const meta = data.exportedAt
+            const configs: Record<string, unknown> = { ...data }
+            if (meta !== undefined) {
+              delete configs.exportedAt
+            }
+            if (typeof meta !== 'string' || !Number.isFinite(Date.parse(meta))) {
+              const t = Toast.info('导入失败：缺少导出时间', '导入全部小节线')
+              window.setTimeout(() => t.dismiss?.(), 2500)
+              return
+            }
+            const existing = this.readConfigs()
+            if (!existing) {
+              return
+            }
+            try {
+              validateImport(configs)
+            } catch {
+              Toast.error('备份为空或包含无效的小节配置，已保留原数据', '导入失败', 4000)
+              return
+            }
+            const currentCount = Object.keys(existing).length
+            const importCount = Object.keys(configs).length
+            const when = formatExportTime(meta)
+            if (
+              !window.confirm(
+                `即将导入来自${when}的${importCount}项配置，完全覆盖当前的${currentCount}项配置`,
+              )
+            ) {
+              return
+            }
+            try {
+              importAllConfigs(configs)
+            } catch {
+              Toast.error('无法保存导入的配置', '导入失败', 4000)
+              return
+            }
+            this.onConfigsChanged()
+            Toast.info(`导入完成，共 ${importCount} 项`, '导入全部小节线', 2500)
+            this.loadCards()
+          })
+          .catch(() => Toast.error('读取备份文件失败', '导入失败', 4000))
       })
       document.body.appendChild(input)
       input.click()

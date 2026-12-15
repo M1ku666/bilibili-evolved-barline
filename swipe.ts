@@ -76,7 +76,7 @@ export class BarSwipe {
     this.overlay.className = 'barline-swipe-overlay'
     this.overlay.innerHTML =
       '<div class="barline-swipe-arrow"></div><div class="barline-swipe-count"></div>'
-    const cs = getComputedStyle(container)
+    const cs = window.getComputedStyle(container)
     if (!cs.position || cs.position === 'static') {
       container.style.position = 'relative'
     }
@@ -167,6 +167,11 @@ export class BarSwipe {
     const wasSwipe = this.swipeActive
     this.pointerId = null
     this.swipeActive = false
+    if (e.type === 'pointercancel') {
+      this.hideOverlay()
+      this.cleanupGesture()
+      return
+    }
     if (!wasSwipe || this.dir !== 'horizontal') {
       // 从未越过阈值：就是一次点击，什么都不做（暂停等正常逻辑生效）。
       this.cleanupGesture()

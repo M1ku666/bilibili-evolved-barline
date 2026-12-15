@@ -6,7 +6,7 @@
  *
  * 时间约定：
  * - 一拍 = 拍号分母所代表的音符时值（4/4 时一拍即四分音符）
- * - 一拍时长 = 60 / bpm（秒）
+ * - BPM 按四分音符计，一拍时长 = 60 / bpm × 4 / 分母（秒）
  * - 一小节时长 = 分子 × 一拍时长（秒）
  */
 
@@ -38,9 +38,12 @@ export interface BarConfig {
   videoCover?: string
   /** 视频 BV 号（跳转用） */
   bvid?: string
+  page?: number
   /** 视频 aid（跳转用） */
   aid?: string
 }
+
+export type VideoMeta = Pick<BarConfig, 'videoTitle' | 'videoCover' | 'bvid' | 'aid' | 'page'>
 
 export const BPM_MIN = 30
 export const BPM_MAX = 360
@@ -137,6 +140,7 @@ export const normalizeConfig = (input: unknown): BarConfig => {
     videoTitle?: unknown
     videoCover?: unknown
     bvid?: unknown
+    page?: number
     aid?: unknown
   }
   const segments =
@@ -166,6 +170,9 @@ export const normalizeConfig = (input: unknown): BarConfig => {
   if (typeof src.bvid === 'string' && src.bvid) {
     cfg.bvid = src.bvid
   }
+  if (Number.isSafeInteger(src.page) && src.page > 0) {
+    cfg.page = src.page
+  }
   if (typeof src.aid === 'string' && src.aid) {
     cfg.aid = src.aid
   }
@@ -193,21 +200,21 @@ export interface SegmentInfo {
 
 /** 由拍号段列表构建时间线，每段给出起始小节号与起始时间。 */
 export const buildTimeline = (cfg: BarConfig): SegmentInfo[] => {
-  const items = cfg.segments
-    .map((segment, index) => ({
-      segment,
-      startBar: index === 0 ? 1 : Math.max(1, Math.round(segment.startBar ?? 1)),
-    }))
-    .sort((a, b) => a.startBar - b.startBar)
+  // 旧配置可能重复标记同一小节。最后一段生效，不额外插入一小节。
+  const byBar = new Map<number, TimeSignatureSegment>()
+  cfg.segments.forEach((segment, i) => {
+    byBar.set(i === 0 ? 1 : Math.max(2, segment.startBar ?? 2), segment)
+  })
+  const items = [...byBar.entries()].sort(([a], [b]) => a - b)
   const infos: SegmentInfo[] = []
-  let time = Math.max(0, items[0]?.segment.firstBeatTime ?? 0)
+  let time = Math.max(0, cfg.segments[0]?.firstBeatTime ?? 0)
   for (let i = 0; i < items.length; i += 1) {
-    const { segment, startBar } = items[i]
+    const [startBar, segment] = items[i]
     const beatDuration = segmentBeatDuration(segment)
     const barDuration = segmentBarDuration(segment)
     infos.push({ segment, startBar, startTime: time, beatDuration, barDuration })
     if (i + 1 < items.length) {
-      const barCount = Math.max(1, items[i + 1].startBar - startBar)
+      const barCount = items[i + 1][0] - startBar
       time += barCount * barDuration
     }
   }
@@ -224,7 +231,7 @@ export const locateBar = (cfg: BarConfig, t: number): { bar: number; startTime: 
     const info = infos[i]
     const nextStartTime = i + 1 < infos.length ? infos[i + 1].startTime : Infinity
     if (t < nextStartTime || i === infos.length - 1) {
-      const barInSegment = Math.floor((t - info.startTime) / info.barDuration)
+      const barInSegment = Math.floor((t - info.startTime) / info.barDuration + 1e-9)
       return {
         bar: info.startBar + barInSegment,
         startTime: info.startTime + barInSegment * info.barDuration,
@@ -274,7 +281,7 @@ export const beatNumberAt = (cfg: BarConfig, t: number): number | null => {
     const info = infos[i]
     const nextStartTime = i + 1 < infos.length ? infos[i + 1].startTime : Infinity
     if (t < nextStartTime || i === infos.length - 1) {
-      const beatInSegment = Math.floor((t - info.startTime) / info.beatDuration)
+      const beatInSegment = Math.floor((t - info.startTime) / info.beatDuration + 1e-9)
       return (beatInSegment % info.segment.numerator) + 1
     }
   }
@@ -297,8 +304,8 @@ export const nextBeatAt = (cfg: BarConfig, t: number): { time: number; isBar: bo
       // 加微小量避免浮点误差导致返回与 t 相同的边界（会造成重复触发同一拍）。
       const beatInSegment = Math.floor((t - info.startTime) / info.beatDuration + 1e-9)
       const nextBeatTime = info.startTime + (beatInSegment + 1) * info.beatDuration
-      if (i + 1 < infos.length && nextBeatTime >= infos[i + 1].startTime) {
-        return { time: infos[i + 1].startTime + 1e-9, isBar: true }
+      if (nextBeatTime >= nextStartTime - 1e-9) {
+        return { time: nextStartTime, isBar: true }
       }
       return {
         time: nextBeatTime,
@@ -309,10 +316,7 @@ export const nextBeatAt = (cfg: BarConfig, t: number): { time: number; isBar: bo
   return null
 }
 
-/**
- * 配置存储：使用组件 settings 的一个 string 型选项 `configs` 持久化，
- * 内容为 JSON 字符串，形如 { [videoKey]: BarConfig }。
- */
+// 旧设置与独立存储沿用相同的 JSON 格式，按视频 cid 索引。
 type SettingsLike = { options?: Record<string, unknown> }
 
 let settingsRef: SettingsLike | null = null
@@ -321,72 +325,37 @@ export const initStore = (settings: unknown) => {
   settingsRef = settings as SettingsLike
 }
 
-/** 从 GM 存储读最新（跨标签共享）的 configs 字符串；失败返回 null。 */
-const readRawFromGM = (): string | null => {
-  try {
-    // registry 组件运行在页面上下文，经 unsafeWindow.bilibiliEvolved.monkeyApis 访问 GM API。
-    const components = unsafeWindow.bilibiliEvolved.monkeyApis.GM_getValue<Record<string, unknown>>(
-      'components',
-      {},
-    ) as Record<string, unknown>
-    const opt = components?.barline as Record<string, unknown> | undefined
-    const raw = opt?.options as Record<string, unknown> | undefined
-    if (typeof raw?.configs === 'string') {
-      return raw.configs
-    }
-    return null
-  } catch {
-    return null
-  }
-}
+// 宿主保存通用设置时会整块写回 components，曲目必须独立存放。
+const storeKey = 'barline.configs'
 
-/** 读取配置字符串：优先 GM 最新，失败才回退本地（仅作兜底）。 */
 const readRaw = () => {
-  const gmRaw = readRawFromGM()
-  if (gmRaw !== null) {
-    return gmRaw
+  const gm = unsafeWindow.bilibiliEvolved.monkeyApis
+  const saved = gm.GM_getValue<string>(storeKey)
+  if (saved !== undefined) {
+    return saved
   }
-  const localRaw = settingsRef?.options?.configs
-  return typeof localRaw === 'string' && localRaw.length > 0 ? localRaw : '{}'
-}
-
-/**
- * 把配置写回 GM：读 GM 最新整体 components，仅替换本组件的 configs 字段，
- * 其它字段保持 GM 最新，避免用本标签页旧快照整体覆盖数据库。
- * 不通过本地 proxy 写（本地 proxy 赋值会触发框架把整个 components 覆盖回 GM）。
- */
-const writeConfigsToGM = (json: string) => {
-  try {
-    const gm = unsafeWindow.bilibiliEvolved.monkeyApis
-    const components = gm.GM_getValue<Record<string, unknown>>('components', {}) as Record<
-      string,
-      unknown
-    >
-    const barline = (components.barline ?? {}) as Record<string, unknown>
-    const options = (barline.options ?? {}) as Record<string, unknown>
-    const next = {
-      ...components,
-      barline: {
-        ...barline,
-        options: {
-          ...options,
-          configs: json,
-        },
-      },
-    }
-    gm.GM_setValue('components', next)
-  } catch {
-    // ignore
+  // 兼容旧版，不删除旧数据。
+  const old = gm.GM_getValue<Record<string, SettingsLike>>('components', {})
+  const raw = old.barline?.options?.configs ?? settingsRef?.options?.configs ?? '{}'
+  if (typeof raw !== 'string') {
+    throw new Error('小节线配置格式错误')
   }
+  return raw
 }
 
 export const loadAllConfigs = (): Record<string, BarConfig> => {
-  try {
-    const parsed = JSON.parse(readRaw())
-    return (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, BarConfig>
-  } catch {
-    return {}
+  const parsed = JSON.parse(readRaw())
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    Object.values(parsed).some(
+      (value: BarConfig) => !Array.isArray(value?.segments) || !value.segments.length,
+    )
+  ) {
+    throw new Error('小节线配置损坏，已停止写入')
   }
+  return parsed
 }
 
 export const loadConfig = (key: string): BarConfig | null => {
@@ -395,16 +364,16 @@ export const loadConfig = (key: string): BarConfig | null => {
 }
 
 const writeAll = (all: Record<string, BarConfig>) => {
-  writeConfigsToGM(JSON.stringify(all))
+  unsafeWindow.bilibiliEvolved.monkeyApis.GM_setValue(storeKey, JSON.stringify(all))
 }
 
 export const saveConfig = (key: string, cfg: BarConfig) => {
   const all = loadAllConfigs()
   const existing = all[key]
-  const normalized = normalizeConfig(cfg)
+  const normalized = normalizeConfig({ ...existing, ...cfg })
   // 首次创建补全创建时间。
   if (normalized.createdAt === undefined) {
-    normalized.createdAt = existing?.createdAt ?? Date.now()
+    normalized.createdAt = Date.now()
   }
   // 保存时更新最近打开时间。
   normalized.openedAt = Date.now()
@@ -414,46 +383,62 @@ export const saveConfig = (key: string, cfg: BarConfig) => {
 }
 
 /** 更新配置里的视频元信息（标题/封面/bv），不触碰 created/opened 时间戳。 */
-export const setVideoMeta = (
-  key: string,
-  meta: Partial<Pick<BarConfig, 'videoTitle' | 'videoCover' | 'bvid' | 'aid'>>,
-) => {
+export const setVideoMeta = (key: string, meta: VideoMeta) => {
   const all = loadAllConfigs()
   if (!all[key]) {
     return
   }
-  const cfg = normalizeConfig(all[key])
-  all[key] = normalizeConfig({
-    ...cfg,
-    ...meta,
-    createdAt: cfg.createdAt,
-    openedAt: cfg.openedAt,
-  })
+  all[key] = { ...all[key], ...meta }
   writeAll(all)
 }
 
-/** 记录「最后打开时间」（ms）。 */
-export const touchOpened = (key: string) => {
+export const deleteConfigs = (keys: string[]) => {
   const all = loadAllConfigs()
-  if (!all[key]) {
-    return
-  }
-  const cfg = normalizeConfig(all[key])
-  all[key] = normalizeConfig({ ...cfg, openedAt: Date.now(), createdAt: cfg.createdAt })
-  writeAll(all)
-}
-
-export const deleteConfig = (key: string) => {
-  const all = loadAllConfigs()
-  delete all[key]
+  keys.forEach(key => delete all[key])
   writeAll(all)
 }
 
 /** 批量导入配置（key 保持原样，与导出时的 key 一致）。 */
-export const importAllConfigs = (all: Record<string, unknown>) => {
+export const validateImport = (all: Record<string, unknown>) => {
   const normalized: Record<string, BarConfig> = {}
   for (const [key, cfg] of Object.entries(all)) {
+    const { segments, metronomeVolume, metronomeMuted, videoTitle, videoCover, bvid, aid } = (cfg ??
+      {}) as BarConfig
+    if (
+      !/^[1-9]\d*$/.test(key) ||
+      !Array.isArray(segments) ||
+      !segments.length ||
+      [videoTitle, videoCover, bvid, aid].some(
+        value => value !== undefined && typeof value !== 'string',
+      ) ||
+      (metronomeMuted !== undefined && typeof metronomeMuted !== 'boolean') ||
+      (metronomeVolume !== undefined &&
+        !(Number.isFinite(metronomeVolume) && metronomeVolume >= 0 && metronomeVolume <= 1)) ||
+      segments.some(
+        (s, i) =>
+          !s ||
+          !Number.isFinite(s.bpm) ||
+          s.bpm < BPM_MIN ||
+          s.bpm > BPM_MAX ||
+          !Number.isInteger(s.numerator) ||
+          s.numerator < 1 ||
+          s.numerator > NUMERATOR_MAX ||
+          !DENOMINATORS.some(d => d === s.denominator) ||
+          (i === 0
+            ? !Number.isFinite(s.firstBeatTime) || s.firstBeatTime < 0
+            : !Number.isSafeInteger(s.startBar) || s.startBar <= (segments[i - 1].startBar ?? 1)),
+      )
+    ) {
+      throw new Error('备份存在无效或重复的拍号段')
+    }
     normalized[key] = normalizeConfig(cfg)
   }
-  writeAll(normalized)
+  if (!Object.keys(normalized).length) {
+    throw new Error('备份为空')
+  }
+  return normalized
+}
+
+export const importAllConfigs = (all: Record<string, unknown>) => {
+  writeAll(validateImport(all))
 }
