@@ -57,82 +57,9 @@ body.barline-hide-bar-nav .be-video-control-bar-extend-item[data-name='barLineNe
   font: 14px/1.6 system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
-.be-dialog.barline-dialog {
+.be-dialog:has(.barline-editor) {
   background-color: #1f2328;
   color: #eee;
-}
-
-.barline-col {
-  display: flex;
-  flex-direction: column;
-  gap: inherit;
-}
-
-.barline-row {
-  justify-content: center;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 10px 0;
-}
-
-.barline-row label {
-  flex: 0 0 110px;
-  color: #aaa;
-}
-
-.barline-row input[type='number'],
-.barline-row input[type='text'],
-.barline-row select {
-  background: #121417;
-  color: #eee;
-  border: 1px solid #333;
-  border-radius: 4px;
-  padding: 6px 8px;
-  flex: 1;
-  min-width: 0;
-}
-
-.barline-row button {
-  background: #2a2f36;
-  color: #eee;
-  border: 1px solid #3a4048;
-  border-radius: 4px;
-  padding: 4px 10px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.barline-seg-container {
-  max-height: 500px;
-  overflow: scroll;
-}
-
-.barline-seg {
-  border: 1px solid #333;
-  border-radius: 6px;
-  padding: 12px 14px;
-  margin: 12px 0;
-}
-
-.barline-seg-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-
-.barline-seg-remove {
-  color: #eee;
-  background: none;
-  border: none;
-  padding: 5px;
-  cursor: pointer;
-}
-
-.barline-seg-remove:hover {
-  color: #ff5f5f;
 }
 
 .barline-hint,
@@ -223,16 +150,8 @@ body.barline-hide-bar-nav .be-video-control-bar-extend-item[data-name='barLineNe
   pointer-events: none;
 }
 
-.barline-row button:hover,
 .barline-actions button:hover {
   background: #333a41;
-}
-
-.barline-row input[type='number']:focus,
-.barline-row input[type='text']:focus,
-.barline-row select:focus {
-  border-color: #00aeec;
-  outline: none;
 }
 
 .barline-actions button.primary:hover {
@@ -243,29 +162,56 @@ body.barline-hide-bar-nav .be-video-control-bar-extend-item[data-name='barLineNe
   background: rgba(255, 95, 95, 0.15);
 }
 
-/* 段落表格 */
+/* 保持首拍时间和调拍键同排。小窗口只滚动表格，不压缩输入框。 */
+.be-dialog:has(.barline-firstbeat) {
+  width: 680px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  box-sizing: border-box;
+
+  .be-dialog-content {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+  }
+}
+
 .barline-table-wrap {
-  height: 235px;
-  overflow-y: auto;
+  height: 152px;
+  max-height: 32vh;
+  overflow: auto;
+  margin-top: 4px;
+  // 分屏缩窄时默认露出右侧的首拍控件，表格阅读顺序保持不变。
+  direction: rtl;
 }
 
 .barline-table {
+  direction: ltr;
   width: 100%;
+  min-width: 608px;
   border-collapse: collapse;
   table-layout: fixed;
-}
 
-.barline-table.barline-table-head {
-  margin-bottom: 0;
-  position: sticky;
-  top: 0;
-  z-index: 1;
+  th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+
+  th:first-child { width: 46px; }
+  th:nth-child(2) { width: 86px; }
+  th:nth-child(3),
+  th:nth-child(4) { width: 72px; }
+  th:last-child { width: 42px; }
 }
 
 .barline-table th,
 .barline-table td {
   border: 1px solid #333;
-  padding: 6px 8px;
+  padding: 6px;
+  box-sizing: border-box;
+  white-space: nowrap;
   text-align: center;
   vertical-align: middle;
   font-size: 13px;
@@ -297,6 +243,9 @@ body.barline-hide-bar-nav .be-video-control-bar-extend-item[data-name='barLineNe
   border-radius: 4px;
   padding: 4px 6px;
   min-width: 0;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  height: 38px;
 }
 
 .barline-table input[type='number']::-webkit-outer-spin-button,
@@ -313,10 +262,6 @@ body.barline-hide-bar-nav .be-video-control-bar-extend-item[data-name='barLineNe
 .barline-table input:focus {
   border-color: #00aeec;
   outline: none;
-}
-
-.barline-table .barline-tap-slot {
-  width: 16px;
 }
 
 .barline-seg-remove2 {
@@ -350,36 +295,60 @@ body.barline-hide-bar-nav .be-video-control-bar-extend-item[data-name='barLineNe
   background: #333a41;
 }
 
-.barline-firstbeat {
+.barline-firstbeat,
+.barline-firstbeat-btns,
+.barline-nudge {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  white-space: nowrap;
 }
 
-.barline-firstbeat input {
-  flex: 1;
-  min-width: 0;
+.barline-firstbeat input[type='text'] {
+  flex: 1 0 110px;
+  min-width: 110px;
+  text-align: center;
 }
 
-.barline-firstbeat-btns {
-  display: inline-flex;
-  gap: 2px;
-  flex: 0 0 auto;
-}
-
-.barline-firstbeat-btns button {
+.barline-firstbeat-btns button,
+.barline-nudge button {
   background: #2a2f36;
   color: #eee;
   border: 1px solid #3a4048;
-  border-radius: 4px;
-  padding: 2px 6px;
+  border-radius: 5px;
+  padding: 0 8px;
+  font-size: 14px;
+  min-width: 40px;
+  min-height: 40px;
   cursor: pointer;
-  line-height: 1.2;
+  touch-action: manipulation;
 }
 
-.barline-firstbeat-btns button:hover {
+.barline-firstbeat-btns button:hover,
+.barline-nudge button:hover {
   background: #333a41;
   color: #00aeec;
+}
+
+.barline-nudge {
+  margin-top: 12px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+  button {
+    min-width: 65px;
+  }
+}
+
+@media (max-width: 620px) {
+  .barline-editor:has(.barline-firstbeat) {
+    padding-inline: 8px;
+    .barline-tapbar { flex-wrap: wrap; }
+    .barline-nudge button {
+      flex: 1;
+      min-width: 0;
+      padding: 0 3px;
+    }
+  }
 }
 
 .barline-tapbar {
@@ -499,16 +468,16 @@ body.barline-hide-bar-nav .be-video-control-bar-extend-item[data-name='barLineNe
 }
 
 /* 管理小节线 */
-.barline-manage-dialog {
+.be-dialog:has(.blm-toolbar) {
   width: 720px;
   max-width: calc(100vw - 60px);
 }
 
-.barline-manage-dialog .be-dialog-content {
+.be-dialog:has(.blm-toolbar) .be-dialog-content {
   overflow: hidden;
 }
 
-.barline-manage-dialog .barline-editor {
+.be-dialog:has(.blm-toolbar) .barline-editor {
   max-height: calc(100vh - 140px);
 }
 

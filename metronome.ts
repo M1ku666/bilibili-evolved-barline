@@ -1,9 +1,7 @@
 /**
  * 「音乐小节线」组件 —— Web Audio 节拍器。
  *
- * 关键实现：不做实时秒计时，而是用 requestAnimationFrame 检测
- * `video.currentTime` 跨越「视频时间节拍网格」的边界，每跨过一拍触发一次点击。
- * 拍网格由拍号段动态计算，因此对变速 / 变拍号、拖动进度、暂停/跳转都天然同步。
+ * 播放时跟随视频时钟，预备拍用 Web Audio 按播放倍率安排。
  */
 
 import { BarConfig, TimeSignatureSegment, nextBeatAt, segmentBeatDuration } from './config'
@@ -21,12 +19,13 @@ export class Metronome {
   private loopRunning = false
   private countInTimerIds: number[] = []
   private countInOscs: OscillatorNode[] = []
-  private seekedHandler = () => this.resync()
+  private seekedHandler = () => this.resync(true)
 
   setVideo(video: HTMLVideoElement | null) {
     if (this.video) {
       this.video.removeEventListener('seeked', this.seekedHandler)
     }
+    this.cancelCountIn()
     this.video = video
     if (video) {
       video.addEventListener('seeked', this.seekedHandler)
@@ -37,7 +36,11 @@ export class Metronome {
 
   setConfig(cfg: BarConfig | null) {
     this.cfg = cfg
-    this.resync()
+    if (!cfg) {
+      this.stopLoop()
+      return
+    }
+    this.resync(this.video?.paused)
     this.ensureLoop()
   }
 
@@ -88,11 +91,12 @@ export class Metronome {
   }
 
   /** 依据当前视频时间重算下一拍。 */
-  resync() {
+  resync(includeBoundary = false) {
     if (!this.video || !this.cfg) {
       return
     }
-    const next = nextBeatAt(this.cfg, this.video.currentTime)
+    // 回到拍点时保留当前这一拍，普通推进只取下一拍。
+    const next = nextBeatAt(this.cfg, this.video.currentTime - (includeBoundary ? 0.001 : 0))
     if (next) {
       this.nextBeatTime = next.time
       this.nextBeatIsBar = next.isBar
@@ -104,47 +108,31 @@ export class Metronome {
       return
     }
     this.loopRunning = true
-    this.resync()
+    this.resync(this.video?.paused || this.video?.currentTime === 0)
     const loop = () => {
       if (!this.loopRunning) {
         return
       }
-      if (this.muted) {
-        // 静音时不再调度点击，但保留循环，取消静音后可立即继续。
-        this.rafId = requestAnimationFrame(loop)
-        return
-      }
-      if (this.video && this.cfg && !this.video.paused && !this.video.ended) {
-        const t = this.video.currentTime
-        // 拖动进度/跳转后，下一拍可能落后当前时间很远，直接重算避免爆音。
-        if (t - this.nextBeatTime > 2) {
+      const { video } = this
+      if (video && this.cfg && !video.paused && !video.ended && !video.seeking) {
+        const t = video.currentTime
+        if (this.nextBeatTime <= t) {
+          // 掉帧后已过时的拍不再挤在同一帧补发。
+          if (t - this.nextBeatTime < 0.1 * (video.playbackRate || 1)) {
+            this.playClick(this.nextBeatIsBar)
+          }
           this.resync()
         }
-        // 一次性补发因掉帧/卡顿而积压的拍；上限放到足够大，避免正常播放漏拍。
-        let crossed = 0
-        while (this.nextBeatTime <= t && crossed < 200) {
-          this.playClick(this.nextBeatIsBar)
-          const next = nextBeatAt(this.cfg, this.nextBeatTime)
-          if (!next || next.time <= this.nextBeatTime) {
-            // 防止浮点误差导致原地打转，强制前进。
-            this.nextBeatTime += 0.00001
-            crossed += 1
-            continue
-          }
-          this.nextBeatTime = next.time
-          this.nextBeatIsBar = next.isBar
-          crossed += 1
-        }
       }
-      this.rafId = requestAnimationFrame(loop)
+      this.rafId = window.requestAnimationFrame(loop)
     }
-    this.rafId = requestAnimationFrame(loop)
+    this.rafId = window.requestAnimationFrame(loop)
   }
 
   private stopLoop() {
     this.loopRunning = false
     if (this.rafId) {
-      cancelAnimationFrame(this.rafId)
+      window.cancelAnimationFrame(this.rafId)
       this.rafId = 0
     }
   }
@@ -200,7 +188,7 @@ export class Metronome {
       onComplete()
       return
     }
-    const beat = segmentBeatDuration(segment)
+    const beat = segmentBeatDuration(segment) / (this.video?.playbackRate || 1)
     const count = segment.numerator
     for (let i = 0; i < count; i += 1) {
       // 预备拍默认固定用最大音量；关闭该选项后跟随节拍器音量与静音状态。
@@ -219,7 +207,7 @@ export class Metronome {
     const doneId = window.setTimeout(() => {
       this.countInTimerIds = []
       this.countInOscs = []
-      this.resync()
+      this.resync(true)
       onComplete()
     }, count * beat * 1000)
     this.countInTimerIds.push(doneId)

@@ -4,12 +4,13 @@
  */
 
 import { getJsonWithCredentials } from '@/core/ajax'
-import { BarConfig } from './config'
+import { VideoMeta } from './config'
 
 export const fetchVideoMeta = async (
+  key: string,
   aid?: string,
   bvid?: string,
-): Promise<Partial<Pick<BarConfig, 'videoTitle' | 'videoCover' | 'bvid' | 'aid'>> | null> => {
+): Promise<VideoMeta | null> => {
   let query = ''
   if (/^BV[0-9a-zA-Z]{10}$/.test(bvid || '')) {
     query = `bvid=${bvid}`
@@ -30,8 +31,11 @@ export const fetchVideoMeta = async (
     if (!data?.title || !data.pic || !data.bvid || !data.aid) {
       return null
     }
+    const part = Array.isArray(data.pages) && data.pages.find(p => String(p.cid) === key)
+    const hasParts = part && Number.isSafeInteger(part.page) && data.pages.length > 1
     return {
-      videoTitle: data?.title,
+      ...(hasParts ? { page: part.page } : {}),
+      videoTitle: hasParts ? `${data.title} · P${part.page} ${part.part || ''}`.trim() : data.title,
       videoCover: (data?.pic || '').replace('http:', 'https:'),
       bvid: data?.bvid,
       aid: String(data?.aid),

@@ -21,7 +21,6 @@ export const ensureStyles = () => {
 /** 进度条上的拍号位置标记覆盖层 */
 export class SegmentMarkerOverlay {
   private cfg: BarConfig | null = null
-  private draft: BarConfig | null = null
   private overlayEl: HTMLElement
   private resizeObserver: ResizeObserver | null = null
   private onMeta = () => this.redraw()
@@ -32,7 +31,7 @@ export class SegmentMarkerOverlay {
     private getLoopBars: () => { start: number | null; end: number | null },
   ) {
     ensureStyles()
-    const cs = getComputedStyle(progress)
+    const cs = window.getComputedStyle(progress)
     if (!cs.position || cs.position === 'static') {
       progress.style.position = 'relative'
     }
@@ -51,14 +50,9 @@ export class SegmentMarkerOverlay {
     this.redraw()
   }
 
-  setDraft(draft: BarConfig | null) {
-    this.draft = draft
-    this.redraw()
-  }
-
   redraw() {
     this.overlayEl.textContent = ''
-    const cfg = this.draft ?? this.cfg
+    const { cfg } = this
     if (!cfg) {
       return
     }

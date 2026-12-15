@@ -27,18 +27,18 @@ import { Toast } from '@/core/toast'
 import { select, hasVideo } from '@/core/spin-query'
 import {
   BarConfig,
+  VideoMeta,
   DEFAULT_CONFIG,
   TimeSignatureSegment,
   barStartTime,
   beatNumberAt,
-  deleteConfig,
+  deleteConfigs,
   initStore,
   loadConfig,
   locateBar,
   saveConfig,
   setVideoMeta,
   segmentAt,
-  touchOpened,
 } from './config'
 import { Metronome } from './metronome'
 import { fetchVideoMeta } from './video-fetch'
@@ -92,7 +92,7 @@ let loopButton: VideoControlBarItem | null = null
 let currentVideo: HTMLVideoElement | null = null
 let currentConfig: BarConfig | null = null
 let currentKey = ''
-let currentVideoMeta: Partial<Pick<BarConfig, 'aid' | 'bvid' | 'videoTitle' | 'videoCover'>> = {}
+let currentVideoMeta: VideoMeta = {}
 let editClose: (() => void) | null = null
 let syncToken = 0
 let loopStart: number | null = null
@@ -100,7 +100,7 @@ let loopEnd: number | null = null
 let loopStartBar: number | null = null
 let loopEndBar: number | null = null
 let loopState: 'off' | 'pending' | 'looping' = 'off'
-let loopCleanup: (() => void) | null = null
+let loopCheck: (() => void) | null = null
 let playCleanup: (() => void) | null = null
 let countInBeat: number | null = null
 let beatDisplayRaf = 0
@@ -109,6 +109,7 @@ let volumeTooltip: { tippy: { destroy: () => void } } | null = null
 let volumeSliderRefresh: (() => void) | null = null
 let barSwipe: BarSwipe | null = null
 let resetLoop: () => void
+let updateLoopTimes: () => void
 let settingsRef: ComponentSettings<BarLineOptions>['options'] | null = null
 let listenerHandlers: Array<() => void> | null = null
 
@@ -127,6 +128,7 @@ const tickBeatDisplay = () => {
   if (!enabled) {
     return
   }
+  loopCheck?.()
   let icon: string
   if (countInBeat !== null) {
     icon = beatIconName(countInBeat)
@@ -147,7 +149,7 @@ const tickBeatDisplay = () => {
     metronomeButton.icon = icon
     lastBeatIcon = icon
   }
-  beatDisplayRaf = requestAnimationFrame(tickBeatDisplay)
+  beatDisplayRaf = window.requestAnimationFrame(tickBeatDisplay)
 }
 
 const startBeatDisplay = () => {
@@ -155,12 +157,12 @@ const startBeatDisplay = () => {
     return
   }
   lastBeatIcon = ''
-  beatDisplayRaf = requestAnimationFrame(tickBeatDisplay)
+  beatDisplayRaf = window.requestAnimationFrame(tickBeatDisplay)
 }
 
 const stopBeatDisplay = () => {
   if (beatDisplayRaf) {
-    cancelAnimationFrame(beatDisplayRaf)
+    window.cancelAnimationFrame(beatDisplayRaf)
     beatDisplayRaf = 0
   }
   lastBeatIcon = ''
@@ -187,6 +189,11 @@ const updateLoopIcon = () => {
   }
 }
 
+const stopCountIn = () => {
+  metronome?.cancelCountIn()
+  countInBeat = null
+}
+
 const clearUiState = () => {
   editClose?.()
   editClose = null
@@ -194,73 +201,116 @@ const clearUiState = () => {
   overlay = null
   playCleanup?.()
   playCleanup = null
-  countInBeat = null
   resetLoop()
   setBodyState(false, false)
+}
+
+const persistConfig = (cfg: BarConfig) => {
+  try {
+    currentConfig = saveConfig(currentKey, cfg)
+    return true
+  } catch {
+    Toast.error('保存失败，请检查脚本存储后重试', '音乐小节线', 4000)
+    return false
+  }
+}
+
+const loadCurrentConfig = () => {
+  currentConfig = null
+  try {
+    if (currentKey) {
+      currentConfig = loadConfig(currentKey)
+    }
+  } catch {
+    Toast.error('无法读取配置，已停止写入', '音乐小节线', 4000)
+  }
+  metronome?.setConfig(currentConfig)
+  metronome?.setMuted(!currentConfig || currentConfig.metronomeMuted)
+  metronome?.setVolume(currentConfig?.metronomeVolume ?? 1)
+  volumeSliderRefresh?.()
+  overlay?.setConfig(currentConfig)
+  setBodyState(Boolean(currentConfig), Boolean(currentConfig && !currentConfig.metronomeMuted))
 }
 
 export const openManager = () => {
   if (editClose) {
     return
   }
+  const token = syncToken
   const dialog = showDialog({
     title: '管理小节线',
     content: () => import('./BarLineManager.vue'),
+    contentProps: {
+      onConfigsChanged: (keys?: string[]) => {
+        if (!keys || keys.includes(currentKey)) {
+          resetLoop()
+          loadCurrentConfig()
+        }
+      },
+    },
   })
-  dialog.$el?.classList.add('barline-dialog', 'barline-manage-dialog')
   editClose = () => dialog.close()
   dialog.closeListeners.push(() => {
-    editClose = null
+    if (token === syncToken) {
+      editClose = null
+    }
   })
 }
 
 export const openEditor = () => {
-  if (!currentVideo || editClose) {
+  if (!currentVideo || !currentKey || editClose) {
     return
   }
   const video = currentVideo
+  const token = syncToken
+  let tempMuted = false
   const initial = currentConfig || DEFAULT_CONFIG
   const dialog = showDialog({
-    title: '音乐小节线设置',
+    title: '音乐小节线设置 · V1.3',
     content: () => import('./BarLineEditor.vue'),
     contentProps: {
       video,
       initial,
       hasConfig: Boolean(currentConfig),
-      // 配置实时生效：每次编辑立即保存并应用，无需「保存」按钮。
       onPreview: (draft: BarConfig) => {
-        currentConfig = { ...draft, ...currentVideoMeta }
-        if (currentKey) {
-          // 记录当前视频的 aid/bvid，供「管理小节线」显示标题/封面/跳转。
-          saveConfig(currentKey, currentConfig)
+        if (token !== syncToken || !persistConfig({ ...draft, ...currentVideoMeta })) {
+          return false
         }
+        updateLoopTimes()
         metronome?.setConfig(draft)
-        metronome?.setMuted(draft.metronomeMuted)
+        metronome?.setMuted(tempMuted || draft.metronomeMuted)
         metronome?.setVolume(draft.metronomeVolume)
         overlay?.setConfig(draft)
-        setBodyState(true, !draft.metronomeMuted)
+        setBodyState(true, !tempMuted && !draft.metronomeMuted)
+        return true
       },
-      // 「临时关闭节拍器」：只实时静音/恢复，不写入配置。
       onTempMute: (muted: boolean) => {
-        metronome?.setMuted(muted)
+        if (token === syncToken) {
+          tempMuted = muted
+          metronome?.setMuted(muted || !currentConfig || currentConfig.metronomeMuted)
+        }
       },
       onDelete: () => {
-        if (currentKey) {
-          deleteConfig(currentKey)
+        if (token !== syncToken || !window.confirm('删除当前视频的小节线配置？')) {
+          return false
         }
-        currentConfig = null
-        metronome?.setConfig(null)
-        metronome?.setMuted(true)
-        overlay?.setDraft(null)
-        overlay?.setConfig(null)
-        setBodyState(false, false)
+        try {
+          deleteConfigs([currentKey])
+        } catch {
+          Toast.error('删除失败，请检查脚本存储', '音乐小节线', 4000)
+          return false
+        }
+        resetLoop()
+        loadCurrentConfig()
+        return true
       },
     },
   })
-  dialog.$el?.classList.add('barline-dialog')
   editClose = () => dialog.close()
   dialog.closeListeners.push(() => {
-    overlay?.setDraft(null)
+    if (token !== syncToken) {
+      return
+    }
     editClose = null
     // 关闭窗口后恢复节拍器到配置的真实静音状态（解除「临时关闭」）。
     if (currentConfig) {
@@ -284,7 +334,7 @@ const persistVolume = (volume: number) => {
   if (currentConfig && currentKey) {
     currentConfig.metronomeVolume = volume
     currentConfig.metronomeMuted = volume <= 0
-    saveConfig(currentKey, currentConfig)
+    persistConfig(currentConfig)
   }
 }
 
@@ -295,7 +345,7 @@ const toggleMute = () => {
   // 「弹窗设置节拍器音量」开启时：用 prompt 设置音量（0-100），不再切换静音。
   if (settingsRef?.promptMetronomeVolume) {
     const current = Math.round((currentConfig.metronomeVolume ?? 1) * 100)
-    const input = prompt('设置节拍器音量 (0-100)', String(current))
+    const input = window.prompt('设置节拍器音量 (0-100)', String(current))
     if (input === null) {
       return
     }
@@ -306,7 +356,7 @@ const toggleMute = () => {
     const clamped = Math.min(100, Math.max(0, n))
     const volume = clamped / 100
     currentConfig = { ...currentConfig, metronomeVolume: volume, metronomeMuted: volume <= 0 }
-    saveConfig(currentKey, currentConfig)
+    persistConfig(currentConfig)
     metronome?.setVolume(volume)
     metronome?.setMuted(volume <= 0)
     setBodyState(true, volume > 0)
@@ -320,7 +370,7 @@ const toggleMute = () => {
     volume = 0.1
   }
   currentConfig = { ...currentConfig, metronomeMuted: willMute, metronomeVolume: volume }
-  saveConfig(currentKey, currentConfig)
+  persistConfig(currentConfig)
   metronome?.setMuted(willMute)
   metronome?.setVolume(volume)
   setBodyState(true, !willMute)
@@ -361,7 +411,11 @@ const buildVolumeSlider = (): { el: HTMLElement; refresh: () => void } => {
   }
 
   track.addEventListener('mousedown', e => {
+    const token = syncToken
     const commit = (clientY: number) => {
+      if (token !== syncToken) {
+        return
+      }
       const v = volumeFromY(clientY)
       setFill(v)
       applyVolume(v / 100)
@@ -371,7 +425,9 @@ const buildVolumeSlider = (): { el: HTMLElement; refresh: () => void } => {
     const onUp = () => {
       document.removeEventListener('mousemove', onMove)
       document.removeEventListener('mouseup', onUp)
-      persistVolume(currentConfig?.metronomeVolume ?? 1)
+      if (token === syncToken) {
+        persistVolume(currentConfig?.metronomeVolume ?? 1)
+      }
     }
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
@@ -424,6 +480,7 @@ const seekToBar = (direction: -1 | 1) => {
   if (!currentConfig || !currentVideo) {
     return
   }
+  stopCountIn()
   const t = currentVideo.currentTime
   const loc = locateBar(currentConfig, t)
   if (direction > 0) {
@@ -447,11 +504,21 @@ const seekToBar = (direction: -1 | 1) => {
   }
 }
 
-const runCountIn = (segment: TimeSignatureSegment, onComplete: () => void) => {
+const resumeVideo = (video: HTMLVideoElement) => {
+  video.play().catch(() => {
+    if (video === currentVideo && video.paused) {
+      Toast.info('请点击播放继续练习', '音乐小节线', 3000)
+    }
+  })
+}
+
+const runCountIn = (video: HTMLVideoElement, segment: TimeSignatureSegment) => {
   if (!metronome) {
-    onComplete()
+    resumeVideo(video)
     return
   }
+  const token = syncToken
+  const target = video.currentTime
   metronome.setCountInMaxVolume(isCountInMaxVolume())
   metronome.countIn(
     segment,
@@ -459,37 +526,51 @@ const runCountIn = (segment: TimeSignatureSegment, onComplete: () => void) => {
       countInBeat = beat
     },
     () => {
-      countInBeat = null
-      onComplete()
+      if (token === syncToken) {
+        countInBeat = null
+        if (Math.abs(video.currentTime - target) < 0.1) {
+          resumeVideo(video)
+        }
+      }
     },
   )
 }
 
-const jumpWithCountIn = (time: number, segment: TimeSignatureSegment) => {
-  if (!currentVideo) {
+const jumpWithCountIn = (time: number, count = true) => {
+  const video = currentVideo
+  if (!video || !currentConfig) {
     return
   }
-  const wasPlaying = !currentVideo.paused
-  currentVideo.pause()
-  currentVideo.currentTime = time
+  const wasPlaying = !video.paused || video.ended || countInBeat !== null
+  stopCountIn()
+  if (wasPlaying && count) {
+    video.pause()
+  }
+  video.currentTime = time
+  metronome?.resync(true)
   if (wasPlaying) {
-    runCountIn(segment, () => {
-      currentVideo?.play()
-    })
+    const segment = segmentAt(currentConfig, time)
+    if (count && segment) {
+      runCountIn(video, segment)
+    } else if (video.paused) {
+      resumeVideo(video)
+    }
   }
 }
 
 const jumpToFirstBeat = () => {
-  if (!currentConfig || !currentConfig.segments.length) {
-    return
+  if (currentConfig) {
+    jumpWithCountIn(currentConfig.segments[0].firstBeatTime ?? 0)
   }
-  const first = currentConfig.segments[0]
-  jumpWithCountIn(first.firstBeatTime ?? 0, first)
 }
 
 resetLoop = () => {
-  loopCleanup?.()
-  loopCleanup = null
+  stopCountIn()
+  if (loopCheck) {
+    currentVideo?.removeEventListener('timeupdate', loopCheck)
+    currentVideo?.removeEventListener('ended', loopCheck)
+    loopCheck = null
+  }
   loopStart = null
   loopEnd = null
   loopStartBar = null
@@ -499,82 +580,58 @@ resetLoop = () => {
   overlay?.redraw()
 }
 
-const startLooping = () => {
-  loopCleanup?.()
-  loopCleanup = null
-  const video = currentVideo
-  if (!video) {
+updateLoopTimes = () => {
+  if (!currentConfig || loopStartBar === null) {
     return
   }
-  let inCountIn = false
-  const handler = () => {
-    if (inCountIn) {
-      return
-    }
-    if (!currentConfig || loopStart === null || loopEnd === null || loopEnd <= loopStart) {
-      return
-    }
-    if (video.currentTime >= loopEnd) {
-      inCountIn = true
-      const start = loopStart
-      const segment = segmentAt(currentConfig, start)
-      video.pause()
-      video.currentTime = start
-      // 跳回起点后重新对齐下一拍，避免节拍器网格错乱而不发声。
-      metronome?.resync()
-      const resume = () => {
-        inCountIn = false
-        video.play()
-      }
-      if (segment && !isLoopCountInDisabled()) {
-        runCountIn(segment, resume)
-      } else {
-        resume()
-      }
-    }
+  loopStart = barStartTime(currentConfig, loopStartBar)
+  loopEnd = loopEndBar === null ? null : barStartTime(currentConfig, loopEndBar)
+  if (currentVideo && loopStart >= currentVideo.duration) {
+    resetLoop()
+  } else if (countInBeat !== null && loopState === 'looping') {
+    jumpWithCountIn(loopStart)
   }
-  video.addEventListener('timeupdate', handler)
-  loopCleanup = () => video.removeEventListener('timeupdate', handler)
 }
 
 const toggleLoop = () => {
   if (!currentConfig || !currentVideo) {
     return
   }
-  const loc = locateBar(currentConfig, currentVideo.currentTime)
-  const barStart = loc ? loc.startTime : 0
-  const barNumber = loc ? loc.bar : 1
+  const video = currentVideo
+  const bar = locateBar(currentConfig, video.currentTime)?.bar ?? 1
   if (loopState === 'off') {
-    loopStart = barStart
-    loopStartBar = barNumber
+    loopStartBar = bar
     loopState = 'pending'
   } else if (loopState === 'pending') {
-    loopEnd = barStart
-    loopEndBar = barNumber
-    if (loopEnd < loopStart) {
-      const tmp = loopStart
-      loopStart = loopEnd
-      loopEnd = tmp
-      const tmpBar = loopStartBar
-      loopStartBar = loopEndBar
-      loopEndBar = tmpBar
+    loopEndBar = Math.max(bar, loopStartBar)
+    loopStartBar = Math.min(bar, loopStartBar)
+    if (loopEndBar === loopStartBar) {
+      loopEndBar += 1
+    }
+    updateLoopTimes()
+    if (loopStart === null || loopEnd === null) {
+      resetLoop()
+      return
     }
     loopState = 'looping'
-    startLooping()
-    const start = loopStart ?? 0
-    const wasPlaying = !currentVideo.paused
-    currentVideo.pause()
-    currentVideo.currentTime = start
-    if (wasPlaying) {
-      const segment = segmentAt(currentConfig, start)
-      if (segment && !isLoopCountInDisabled()) {
-        runCountIn(segment, () => {
-          currentVideo?.play()
-        })
-      } else {
-        currentVideo.play()
+    // 前台逐帧检查，后台保留 timeupdate。暂停拖动不应触发播放。
+    loopCheck = () => {
+      if (
+        (video.paused && !video.ended) ||
+        video.seeking ||
+        countInBeat !== null ||
+        loopEnd === null ||
+        loopStart === null
+      ) {
+        return
+      }
+      if (video.currentTime >= Math.min(loopEnd, video.duration)) {
+        jumpWithCountIn(loopStart, !isLoopCountInDisabled())
       }
     }
+    video.addEventListener('timeupdate', loopCheck)
+    video.addEventListener('ended', loopCheck)
+    jumpWithCountIn(loopStart, !isLoopCountInDisabled())
   } else {
     resetLoop()
     return
@@ -627,14 +684,19 @@ const sync = async (id: { aid?: string; cid?: string }) => {
   }
   // 兜底：确保样式已注入（编辑弹窗、音量滑块、进度条标记都依赖它）。
   ensureStyles()
-  resetLoop()
   const token = ++syncToken
+  clearUiState()
+  currentVideo = null
+  currentKey = ''
+  currentConfig = null
+  metronome?.setMuted(true)
+  metronome?.setVideo(null)
   const video = (await playerAgent.query.video.element()) as HTMLVideoElement | null
   if (!enabled || token !== syncToken) {
     return
   }
   currentVideo = video
-  currentKey = id.cid || id.aid || ''
+  currentKey = String(id.cid || id.aid || '')
   // videoChange 的 aid 跟随播放器切换；页面全局变量在合集/嵌入播放器中可能缺失或过期。
   const pathId = location.pathname.match(/\/video\/(BV[0-9a-zA-Z]{10}|av\d+)/)?.[1]
   currentVideoMeta = {}
@@ -645,51 +707,49 @@ const sync = async (id: { aid?: string; cid?: string }) => {
   } else if (pathId) {
     currentVideoMeta.bvid = pathId
   }
-  currentConfig = currentKey ? loadConfig(currentKey) : null
-  if (currentKey && currentConfig) {
-    setVideoMeta(currentKey, currentVideoMeta)
-    currentConfig = { ...currentConfig, ...currentVideoMeta }
-    // 记录「最后打开时间」。
-    touchOpened(currentKey)
+  metronome?.setVideo(video)
+  loadCurrentConfig()
+  if (currentConfig) {
+    persistConfig({ ...currentConfig, ...currentVideoMeta })
   }
   // 无配置时也预取，首次编辑即可保存完整信息。异步结果不能写到切换后的视频。
   const metaKey = currentKey
-  fetchVideoMeta(currentVideoMeta.aid, currentVideoMeta.bvid).then(meta => {
+  fetchVideoMeta(metaKey, currentVideoMeta.aid, currentVideoMeta.bvid).then(meta => {
     if (!meta || !enabled || token !== syncToken) {
       return
     }
     currentVideoMeta = meta
-    setVideoMeta(metaKey, meta)
     if (currentConfig) {
       currentConfig = { ...currentConfig, ...meta }
+      try {
+        setVideoMeta(metaKey, meta)
+      } catch {
+        Toast.error('未能保存视频信息', '音乐小节线', 3000)
+      }
     }
   })
 
-  metronome?.setVideo(video)
-  metronome?.setConfig(currentConfig)
-  // 无配置时也保持静音（不发声），符合「节拍器默认静音」。
-  metronome?.setMuted(Boolean(!currentConfig || currentConfig?.metronomeMuted))
-  metronome?.setVolume(currentConfig?.metronomeVolume ?? 1)
-  volumeSliderRefresh?.()
-
   // 用户在预备拍期间手动恢复播放时，立即停止预备拍，改为跟随视频进度。
-  playCleanup?.()
-  playCleanup = null
   if (video) {
     const handler = () => {
-      if (countInBeat !== null && metronome) {
-        metronome.cancelCountIn()
-        countInBeat = null
-        // 手动恢复播放后，重新对齐下一拍，保证节拍器继续发声。
-        metronome.resync()
+      if (countInBeat !== null && !video.paused) {
+        stopCountIn()
+        metronome?.resync(true)
+      }
+    }
+    const changeRate = () => {
+      if (countInBeat !== null && currentConfig) {
+        runCountIn(video, segmentAt(currentConfig, video.currentTime))
       }
     }
     video.addEventListener('play', handler)
-    playCleanup = () => video.removeEventListener('play', handler)
+    video.addEventListener('ratechange', changeRate)
+    playCleanup = () => {
+      video.removeEventListener('play', handler)
+      video.removeEventListener('ratechange', changeRate)
+    }
   }
 
-  overlay?.destroy()
-  overlay = null
   barSwipe?.destroy()
   barSwipe = null
   if (video) {
@@ -712,6 +772,7 @@ const sync = async (id: { aid?: string; cid?: string }) => {
         isActive: () => enabled && Boolean(currentConfig),
         onTarget: time => {
           if (currentVideo) {
+            stopCountIn()
             const wasPaused = currentVideo.paused
             currentVideo.currentTime = time
             // 若原本暂停，跳转后保持暂停；若原本播放则不受影响。
@@ -724,7 +785,6 @@ const sync = async (id: { aid?: string; cid?: string }) => {
       barSwipe.attach()
     }
   }
-  setBodyState(Boolean(currentConfig), !currentConfig?.metronomeMuted)
 }
 
 /** 注册设置监听，重新开启组件时也会重新注册。 */
@@ -844,7 +904,6 @@ const unload = () => {
   volumeTooltip?.tippy.destroy()
   volumeTooltip = null
   volumeSliderRefresh = null
-  settingsRef = null
   metronome?.dispose()
   metronome = null
   currentVideo = null

@@ -1,100 +1,93 @@
 <template>
   <div class="barline-editor">
-    <span class="barline-hint">点击表头批量修改</span>
-    <table class="barline-table barline-table-head">
-      <thead>
-        <tr>
-          <th style="width: 44px">序号</th>
-          <th
-            class="barline-col-edit"
-            style="width: 90px"
-            title="点击整列修改"
-            @click="batchEdit('bpm')"
-          >
-            BPM
-          </th>
-          <th
-            class="barline-col-edit"
-            style="width: 70px"
-            title="点击整列修改"
-            @click="batchEdit('numerator')"
-          >
-            拍号分子
-          </th>
-          <th
-            class="barline-col-edit"
-            style="width: 70px"
-            title="点击整列修改"
-            @click="batchEdit('denominator')"
-          >
-            拍号分母
-          </th>
-          <th>生效小节</th>
-          <th style="width: 40px"></th>
-        </tr>
-      </thead>
-    </table>
+    <div class="barline-hint">共 {{ segments.length }} 段 · 点击表头批量修改</div>
     <div class="barline-table-wrap">
       <table class="barline-table">
+        <thead>
+          <tr>
+            <th>序号</th>
+            <th class="barline-col-edit" title="点击整列修改" @click="batchEdit('bpm')">BPM</th>
+            <th class="barline-col-edit" title="点击整列修改" @click="batchEdit('numerator')">
+              拍号分子
+            </th>
+            <th class="barline-col-edit" title="点击整列修改" @click="batchEdit('denominator')">
+              拍号分母
+            </th>
+            <th>生效小节</th>
+            <th></th>
+          </tr>
+        </thead>
         <tbody>
           <tr v-for="(segment, index) in segments" :key="index">
-            <td style="width: 44px">{{ index + 1 }}</td>
-            <td style="width: 90px">
+            <td>{{ index + 1 }}</td>
+            <td>
               <input
                 type="number"
                 :min="BPM_MIN"
                 :max="BPM_MAX"
-                step="1"
+                step="any"
                 :value="segment.bpm"
-                @input="onBpmInput(index, $event)"
                 @change="onBpmChange(index, $event)"
               />
             </td>
-            <td style="width: 70px">
+            <td>
               <input
                 type="number"
                 :min="NUMERATOR_MIN"
                 :max="NUMERATOR_MAX"
                 step="1"
                 :value="segment.numerator"
-                @input="onNumeratorInput(index, $event)"
                 @change="onNumeratorChange(index, $event)"
               />
             </td>
-            <td style="width: 70px">
+            <td>
               <input
                 type="text"
                 inputmode="numeric"
                 :value="segment.denominator"
-                @input="onDenominatorInput(index, $event)"
                 @change="onDenominatorChange(index, $event)"
               />
             </td>
             <td>
               <div v-if="index === 0" class="barline-firstbeat">
-                第一拍时间
+                <label for="barline-start">第一拍时间</label>
                 <input
+                  id="barline-start"
                   type="text"
                   :value="formatTime(segment.firstBeatTime ?? 0)"
                   placeholder="m:ss.mmm"
                   @change="onFirstBeatChange($event)"
                 />
                 <span class="barline-firstbeat-btns">
-                  <button type="button" title="往前一拍" @click="nudgeFirstBeat(-1)">◀</button>
-                  <button type="button" title="往后一拍" @click="nudgeFirstBeat(1)">▶</button>
+                  <button
+                    type="button"
+                    title="往前一拍"
+                    aria-label="首拍提前一拍"
+                    @click="nudgeFirstBeat(-segmentBeatDuration(segments[0]))"
+                  >
+                    ◀
+                  </button>
+                  <button
+                    type="button"
+                    title="往后一拍"
+                    aria-label="首拍延后一拍"
+                    @click="nudgeFirstBeat(segmentBeatDuration(segments[0]))"
+                  >
+                    ▶
+                  </button>
                 </span>
               </div>
               <input
                 v-else
                 type="number"
-                min="2"
+                :aria-label="`第${index + 1}段生效小节`"
+                :min="(segments[index - 1].startBar ?? 1) + 1"
                 step="1"
                 :value="segment.startBar ?? 2"
-                @input="onStartBarInput(index, $event)"
                 @change="onStartBarChange(index, $event)"
               />
             </td>
-            <td style="width: 40px" class="barline-tap-slot">
+            <td class="barline-tap-slot">
               <button
                 v-if="index !== 0"
                 class="barline-seg-remove2"
@@ -108,15 +101,29 @@
         </tbody>
       </table>
     </div>
-    <div class="barline-row">
-      <span class="barline-hint">共 {{ segments.length }} 段</span>
+    <div class="barline-nudge" role="group" aria-label="首拍时间微调">
+      <button
+        v-for="ms in [-50, -10, 10, 50]"
+        :key="ms"
+        type="button"
+        :aria-label="`首拍${ms < 0 ? '提前' : '延后'}${Math.abs(ms)}毫秒`"
+        @click="nudgeFirstBeat(ms / 1000)"
+      >
+        {{ ms > 0 ? '+' : '' }}{{ ms }} ms
+      </button>
     </div>
     <div class="barline-add-row">
       <button type="button" @click="addSegment">新增段落</button>
     </div>
 
     <div class="barline-tapbar">
-      <button class="barline-tapbar-btn" type="button" :disabled="videoPaused" @click="tap()">
+      <button
+        class="barline-tapbar-btn"
+        title="跟随每个节拍点击，显示四分音符 BPM"
+        type="button"
+        :disabled="videoPaused"
+        @click="tap()"
+      >
         打拍子
       </button>
       <span class="barline-tap-value" :class="{ active: tapValue }">
@@ -143,7 +150,8 @@
     </div>
 
     <div class="barline-actions">
-      <button v-if="hasConfig" type="button" class="danger" @click="deleteAll">删除配置</button>
+      <button v-if="!saved" type="button" @click="applyDraft">保存当前配置</button>
+      <button v-if="saved" type="button" class="danger" @click="deleteAll">删除配置</button>
       <button type="button" @click="cancel">关闭</button>
     </div>
   </div>
@@ -184,8 +192,10 @@ export default Vue.extend({
       metronomeMuted: normalized.metronomeMuted,
       metronomeVolume: normalized.metronomeVolume,
       tapTimes: [] as number[],
+      tapAnchor: 0,
       tapValue: 0,
       copied: false,
+      saved: this.hasConfig,
       snapFirstBeat: false,
       tempMetronomeOff: false,
       videoPaused: true,
@@ -210,7 +220,7 @@ export default Vue.extend({
     segments: {
       deep: true,
       handler() {
-        this.onPreview(this.draft)
+        this.applyDraft()
       },
     },
     tempMetronomeOff(value: boolean) {
@@ -228,11 +238,12 @@ export default Vue.extend({
     video.addEventListener('play', update)
     video.addEventListener('pause', update)
     this.videoListeners = update
-    this.onPreview(this.draft)
+    video.addEventListener('seeking', this.clearTap)
   },
   beforeDestroy() {
     document.removeEventListener('keydown', this.onKeydown, true)
     const video = this.video as HTMLVideoElement
+    video.removeEventListener('seeking', this.clearTap)
     if (this.videoListeners) {
       video.removeEventListener('play', this.videoListeners)
       video.removeEventListener('pause', this.videoListeners)
@@ -240,15 +251,13 @@ export default Vue.extend({
   },
   methods: {
     formatTime,
+    segmentBeatDuration,
+    applyDraft() {
+      this.saved = this.onPreview(this.draft)
+    },
     onKeydown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         this.$emit('dialog-close')
-      }
-    },
-    onBpmInput(index: number, e: Event) {
-      const value = Number((e.target as HTMLInputElement).value)
-      if (Number.isFinite(value)) {
-        this.segments[index].bpm = value
       }
     },
     onBpmChange(index: number, e: Event) {
@@ -258,24 +267,12 @@ export default Vue.extend({
         BPM_MAX,
       )
     },
-    onNumeratorInput(index: number, e: Event) {
-      const value = Math.round(Number((e.target as HTMLInputElement).value))
-      if (Number.isFinite(value)) {
-        this.segments[index].numerator = value
-      }
-    },
     onNumeratorChange(index: number, e: Event) {
       this.segments[index].numerator = clamp(
         Math.round(Number((e.target as HTMLInputElement).value) || DEFAULT_SEGMENT.numerator),
         NUMERATOR_MIN,
         NUMERATOR_MAX,
       )
-    },
-    onDenominatorInput(index: number, e: Event) {
-      const value = Number((e.target as HTMLInputElement).value)
-      if ((DENOMINATORS as readonly number[]).includes(value)) {
-        this.segments[index].denominator = value
-      }
     },
     onDenominatorChange(index: number, e: Event) {
       const input = e.target as HTMLInputElement
@@ -288,35 +285,30 @@ export default Vue.extend({
     onFirstBeatChange(e: Event) {
       const input = e.target as HTMLInputElement
       const parsed = parseTime(input.value)
-      if (!Number.isNaN(parsed)) {
+      if (Number.isFinite(parsed)) {
         this.segments[0].firstBeatTime = Math.max(0, parsed)
       }
       // 失焦后统一还原为规范格式，输入过程中不打断。
       input.value = formatTime(this.segments[0].firstBeatTime ?? 0)
     },
-    nudgeFirstBeat(direction: number) {
-      const beat = segmentBeatDuration(this.segments[0])
-      this.segments[0].firstBeatTime = Math.max(
-        0,
-        (this.segments[0].firstBeatTime ?? 0) + direction * beat,
-      )
-    },
-    onStartBarInput(index: number, e: Event) {
-      const value = Math.round(Number((e.target as HTMLInputElement).value))
-      if (Number.isFinite(value)) {
-        this.segments[index].startBar = value
-      }
+    nudgeFirstBeat(seconds: number) {
+      const first = this.segments[0]
+      first.firstBeatTime = Math.max(0, (first.firstBeatTime ?? 0) + seconds)
     },
     onStartBarChange(index: number, e: Event) {
-      this.segments[index].startBar = Math.max(
-        2,
-        Math.round(Number((e.target as HTMLInputElement).value) || 2),
-      )
+      const input = e.target as HTMLInputElement
+      const min = (this.segments[index - 1].startBar ?? 1) + 1
+      const max = (this.segments[index + 1]?.startBar ?? Number.MAX_SAFE_INTEGER) - 1
+      const value = Math.round(Number(input.value))
+      if (Number.isSafeInteger(value) && value >= min && value <= max) {
+        this.segments[index].startBar = value
+      }
+      input.value = String(this.segments[index].startBar)
     },
     batchEdit(mode: 'bpm' | 'numerator' | 'denominator') {
       const maps = { bpm: 'BPM', numerator: '分子', denominator: '分母' } as const
       const label = maps[mode]
-      const value = prompt(`输入新的${label}，将应用到所有段落：`)
+      const value = window.prompt(`输入新的${label}，将应用到所有段落：`)
       if (value === null) {
         return
       }
@@ -348,7 +340,7 @@ export default Vue.extend({
       const loc = locateBar(this.draft, video.currentTime)
       const curBar = loc ? Math.max(2, loc.bar) : 2
       const last = this.segments[this.segments.length - 1] ?? DEFAULT_SEGMENT
-      const startBar = Math.max(curBar, last?.startBar ?? 1)
+      const startBar = Math.max(curBar, (last?.startBar ?? 1) + 1)
       this.segments.push({
         bpm: last?.bpm ?? DEFAULT_SEGMENT.bpm,
         numerator: last?.numerator ?? DEFAULT_SEGMENT.numerator,
@@ -365,8 +357,12 @@ export default Vue.extend({
         return
       }
       const now = video.currentTime
-      if (this.tapTimes.length > 0 && now - this.tapTimes[this.tapTimes.length - 1] > 3) {
-        this.tapTimes.length = 0
+      const gap = now - this.tapTimes[this.tapTimes.length - 1]
+      if (gap <= 0 || gap > 4) {
+        this.clearTap()
+      }
+      if (!this.tapTimes.length) {
+        this.tapAnchor = this.segments[0].firstBeatTime ?? 0
       }
       this.tapTimes.push(now)
       if (this.tapTimes.length < 2) {
@@ -384,11 +380,15 @@ export default Vue.extend({
         return
       }
       const avg = valid.reduce((sum, d) => sum + d, 0) / valid.length
-      this.tapValue = clamp(Math.round(60 / avg), BPM_MIN, BPM_MAX)
-      // 「吸附到拍子」勾选时同步第一拍位置到网格锚点。
-      if (this.snapFirstBeat && this.segments[0]) {
-        const bd = segmentBeatDuration({ ...this.segments[0], bpm: this.tapValue })
-        this.segments[0].firstBeatTime = ((this.tapTimes[0] % bd) + bd) % bd
+      const first = this.segments[0]
+      this.tapValue = clamp(Math.round((60 / avg) * (4 / first.denominator)), BPM_MIN, BPM_MAX)
+      if (this.snapFirstBeat) {
+        // 只调整相位，保留首拍之前的完整前奏。
+        const beat = segmentBeatDuration({ ...first, bpm: this.tapValue })
+        const anchor = this.tapAnchor
+        const tapped = this.tapTimes[0]
+        const nearest = tapped + Math.round((anchor - tapped) / beat) * beat
+        first.firstBeatTime = Math.round((nearest < 0 ? nearest + beat : nearest) * 1000) / 1000
       }
     },
     copyTapBpm() {
@@ -409,8 +409,9 @@ export default Vue.extend({
       this.$emit('dialog-close')
     },
     deleteAll() {
-      this.onDelete()
-      this.$emit('dialog-close')
+      if (this.onDelete()) {
+        this.$emit('dialog-close')
+      }
     },
   },
 })
